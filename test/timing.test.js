@@ -96,6 +96,26 @@ test('encodeur suivi : chaque passe est chronométrée sous son étiquette et sa
   assert.deepEqual(Object.keys(idle.track(untouched)), []);
 });
 
+test('passe vide sans horodatage : laissée de côté ; passe qui travaille : comptée perdue', async () => {
+  const ms = 1_000_000n, run = async (work) => {
+    const device = timerDevice([2n * ms, 5n * ms, 5n * ms, 0n]), frame = createPassTimer(device).beginFrame(), drawn = [];
+    class Pass { draw(...args) { drawn.push(args); } }
+    const native = { ...encoder, beginRenderPass: () => new Pass() };
+    frame.track(native);
+    native.beginRenderPass({ label: 'scène' }).draw(3);
+    const second = native.beginRenderPass({ label: 'lumière' });
+    if (work) { second.draw(6, 2); second.draw(1); assert.equal(Object.keys(second).length, 0); }
+    frame.resolve(native);
+    const reading = frame.read();
+    device.pending.shift()();
+    return { time: await reading, drawn };
+  };
+  const empty = await run(false), lost = await run(true);
+  assert.deepEqual([empty.time.dropped, empty.time.passes.map(({ label }) => label), empty.time.busyMs], [0, ['scène'], 3]);
+  assert.equal(lost.time.dropped, 1);
+  assert.deepEqual(lost.drawn, [[3], [6, 2], [1]]);
+});
+
 function threeRenderer(results) {
   class Backend {
     isWebGPUBackend = true; hasTimestamp = true;

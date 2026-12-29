@@ -14,7 +14,7 @@ mesurer son temps par passe. JavaScript avec types, aucune dépendance, aucune r
 
 ```sh
 npm pack --pack-destination <projet>/vendor     # depuis ce dossier
-npm install file:vendor/webgpu-diagnostics-0.2.0.tgz
+npm install file:vendor/webgpu-diagnostics-0.2.1.tgz
 ```
 
 ## Sonder et ouvrir un device

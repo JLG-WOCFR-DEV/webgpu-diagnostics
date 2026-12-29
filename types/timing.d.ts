@@ -96,7 +96,8 @@ export declare function createPassTimer(device: GPUDevice, { maxPasses, slots, l
         phase(name: string): void;
         /**
          * Chronomètre chaque passe ouverte ensuite sur cet encodeur, sous l'étiquette de son descripteur : rien à
-         * changer dans le code qui encode. Remplace un `timestampWrites` déjà présent. Sans mesure, l'encodeur reste intact.
+         * changer dans le code qui encode. Une passe sans dessin ni calcul n'est pas une mesure perdue : Metal ne
+         * l'horodate pas, elle est laissée de côté. Remplace un `timestampWrites` déjà présent. Sans mesure, l'encodeur reste intact.
          * @param {GPUCommandEncoder} encoder
          */
         track(encoder: GPUCommandEncoder): GPUCommandEncoder;

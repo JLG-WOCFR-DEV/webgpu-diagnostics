@@ -16,6 +16,22 @@
  *   Au-dessus de zéro, `busyMs` est un minimum.
  */
 
+/** Ce qui donne du travail à une passe. */
+const WORK = ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect', 'executeBundles', 'dispatchWorkgroups', 'dispatchWorkgroupsIndirect'];
+
+/** Appelle `onWork` au premier dessin ou calcul, puis rend ses méthodes à la passe. @param {any} pass @param {() => void} onWork */
+function watchWork(pass, onWork) {
+  const methods = WORK.filter((name) => typeof pass?.[name] === 'function');
+  for (const name of methods) {
+    pass[name] = (/** @type {unknown[]} */ ...args) => {
+      for (const other of methods) delete pass[other];
+      onWork();
+      return pass[name](...args);
+    };
+  }
+  return pass;
+}
+
 /** Au-delà, l'horodatage vient d'une image précédente. */
 const MAX_PASS_MS = 10_000;
 
@@ -113,6 +129,8 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, label: name
       if (supported && !destroyed && !slot) metrics.skippedFrames++;
       /** @type {{ label: string, kind: PassKind, phase?: string }[]} */
       const passes = [];
+      /** Passes suivies qui n'ont encore ni dessin ni calcul. @type {Set<object>} */
+      const idle = new Set();
       /** @type {string | undefined} */ let phase;
       let resolved = false, closed = !slot, ignored = 0;
       const release = () => { closed = true; if (slot && !destroyed) free.push(slot); };
@@ -131,16 +149,24 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, label: name
         phase(name) { phase = name; },
         /**
          * Chronomètre chaque passe ouverte ensuite sur cet encodeur, sous l'étiquette de son descripteur : rien à
-         * changer dans le code qui encode. Remplace un `timestampWrites` déjà présent. Sans mesure, l'encodeur reste intact.
+         * changer dans le code qui encode. Une passe sans dessin ni calcul n'est pas une mesure perdue : Metal ne
+         * l'horodate pas, elle est laissée de côté. Remplace un `timestampWrites` déjà présent. Sans mesure, l'encodeur reste intact.
          * @param {GPUCommandEncoder} encoder
          */
         track(encoder) {
           if (!slot || closed) return encoder;
           const { beginRenderPass, beginComputePass } = encoder;
-          encoder.beginRenderPass = (descriptor) =>
-            beginRenderPass.call(encoder, { ...descriptor, timestampWrites: pass(descriptor.label || 'rendu') });
-          encoder.beginComputePass = (descriptor) =>
-            beginComputePass.call(encoder, { ...descriptor, timestampWrites: pass(descriptor?.label || 'calcul', 'compute') });
+          /** @param {any} open @param {any} descriptor @param {PassKind} kind @param {string} fallback */
+          const timed = (open, descriptor, kind, fallback) => {
+            const timestampWrites = pass(descriptor?.label || fallback, kind);
+            const opened = open.call(encoder, { ...descriptor, timestampWrites });
+            if (!timestampWrites) return opened;
+            const entry = passes[passes.length - 1];
+            idle.add(entry);
+            return watchWork(opened, () => idle.delete(entry));
+          };
+          encoder.beginRenderPass = (descriptor) => timed(beginRenderPass, descriptor, 'render', 'rendu');
+          encoder.beginComputePass = (descriptor) => timed(beginComputePass, descriptor, 'compute', 'calcul');
           return encoder;
         },
         /** Après la dernière passe, avant `encoder.finish()`. @param {GPUCommandEncoder} encoder */
@@ -163,7 +189,9 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, label: name
             const written = stamps.filter((stamp) => stamp > 0n);
             const origin = written.reduce((low, stamp) => (stamp < low ? stamp : low), written[0] ?? 0n) - 1_000_000n;
             const toMs = (/** @type {bigint} */ stamp) => (stamp > 0n ? Number(stamp - origin) / 1e6 : 0);
-            time = summarizeFrame(passes.map((pass, i) => ({ ...pass, start: toMs(stamps[i * 2]), end: toMs(stamps[i * 2 + 1]) })));
+            time = summarizeFrame(passes
+              .map((pass, i) => ({ ...pass, start: toMs(stamps[i * 2]), end: toMs(stamps[i * 2 + 1]) }))
+              .filter(({ start, end }, i) => (start > 0 && end > 0) || !idle.has(passes[i])));
             if (time) time.dropped += ignored;
             slot.read.unmap();
           } catch {
