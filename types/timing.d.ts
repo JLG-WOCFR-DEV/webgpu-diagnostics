@@ -68,11 +68,12 @@ export declare function createStats(size?: number): {
  * frame.read(); // ou : const time = await frame.read()
  * ```
  * @param {GPUDevice} device Doit avoir `timestamp-query`, sinon `supported` est faux et tout devient sans effet.
- * @param {{ maxPasses?: number, slots?: number, onFrame?: (time: FrameTime) => void }} [options]
+ * @param {{ maxPasses?: number, slots?: number, label?: string, onFrame?: (time: FrameTime) => void }} [options]
  */
-export declare function createPassTimer(device: GPUDevice, { maxPasses, slots, onFrame }?: {
+export declare function createPassTimer(device: GPUDevice, { maxPasses, slots, label: name, onFrame }?: {
     maxPasses?: number;
     slots?: number;
+    label?: string;
     onFrame?: (time: FrameTime) => void;
 }): {
     supported: boolean;

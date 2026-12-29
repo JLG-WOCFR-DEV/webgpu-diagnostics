@@ -81,9 +81,9 @@ export function createStats(size = 240) {
  * frame.read(); // ou : const time = await frame.read()
  * ```
  * @param {GPUDevice} device Doit avoir `timestamp-query`, sinon `supported` est faux et tout devient sans effet.
- * @param {{ maxPasses?: number, slots?: number, onFrame?: (time: FrameTime) => void }} [options]
+ * @param {{ maxPasses?: number, slots?: number, label?: string, onFrame?: (time: FrameTime) => void }} [options]
  */
-export function createPassTimer(device, { maxPasses = 64, slots = 3, onFrame } = {}) {
+export function createPassTimer(device, { maxPasses = 64, slots = 3, label: name = 'diag-pass-timer', onFrame } = {}) {
   const supported = device.features.has('timestamp-query');
   const bytes = maxPasses * 16;
   const metrics = { measured: 0, skippedFrames: 0, ignoredPasses: 0, failedReads: 0 };
@@ -96,9 +96,9 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, onFrame } =
     if (free.length) return free.pop();
     if (all.length >= slots) return undefined;
     const slot = {
-      querySet: device.createQuerySet({ label: 'diag-pass-timer', type: 'timestamp', count: maxPasses * 2 }),
-      resolve: device.createBuffer({ label: 'diag-pass-timer-resolve', size: bytes, usage: 0x0200 | 0x0004 }), // QUERY_RESOLVE | COPY_SRC
-      read: device.createBuffer({ label: 'diag-pass-timer-read', size: bytes, usage: 0x0008 | 0x0001 }), // COPY_DST | MAP_READ
+      querySet: device.createQuerySet({ label: name, type: 'timestamp', count: maxPasses * 2 }),
+      resolve: device.createBuffer({ label: `${name}-resolve`, size: bytes, usage: 0x0200 | 0x0004 }), // QUERY_RESOLVE | COPY_SRC
+      read: device.createBuffer({ label: `${name}-read`, size: bytes, usage: 0x0008 | 0x0001 }), // COPY_DST | MAP_READ
     };
     all.push(slot);
     return slot;
