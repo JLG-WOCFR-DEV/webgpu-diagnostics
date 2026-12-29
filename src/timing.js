@@ -5,14 +5,15 @@
  */
 
 /** @typedef {'render' | 'compute'} PassKind */
-/** Durée et départ en ms ; départ relatif à la première passe. @typedef {{ label: string, kind: PassKind, startMs: number, ms: number }} PassTime */
+/** Durée et départ en ms ; départ relatif à la première passe. @typedef {{ label: string, kind: PassKind, phase?: string, startMs: number, ms: number }} PassTime */
 
 /**
  * @typedef {object} FrameTime
  * @property {number} busyMs Temps où le GPU travaille. À comparer au budget de l'image.
  * @property {number} sumMs Somme des passes. Pour répartir un coût, jamais comme total.
  * @property {PassTime[]} passes
- * @property {number} dropped Passes écartées : horodatages absents, inversés ou périmés.
+ * @property {number} dropped Passes non comptées : horodatages absents, inversés ou périmés, ou au-delà de `maxPasses`.
+ *   Au-dessus de zéro, `busyMs` est un minimum.
  */
 
 /** Au-delà, l'horodatage vient d'une image précédente. */
@@ -32,7 +33,7 @@ export function intervalUnion(intervals) {
 /**
  * Résume des passes horodatées en ms. `null` si aucune n'est exploitable.
  * Une durée nulle est gardée : Chrome arrondit les horodatages à 0,1 ms, une passe courte y tombe à 0.
- * @param {readonly { label: string, kind: PassKind, start: number, end: number }[]} passes
+ * @param {readonly { label: string, kind: PassKind, phase?: string, start: number, end: number }[]} passes
  * @returns {FrameTime | null}
  */
 export function summarizeFrame(passes) {
@@ -42,10 +43,13 @@ export function summarizeFrame(passes) {
   return {
     busyMs: intervalUnion(valid.map(({ start, end }) => [start - origin, end - origin])),
     sumMs: valid.reduce((sum, { start, end }) => sum + end - start, 0),
-    passes: valid.map(({ label, kind, start, end }) => ({ label, kind, startMs: start - origin, ms: end - start })),
+    passes: valid.map(({ start, end, ...pass }) => ({ ...pass, startMs: start - origin, ms: end - start })),
     dropped: passes.length - valid.length,
   };
 }
+
+/** Temps occupé par une partie des passes : une phase, un genre, une étiquette. @param {readonly PassTime[]} passes */
+export const busyTime = (passes) => intervalUnion(passes.map(({ startMs, ms }) => [startMs, startMs + ms]));
 
 /** Médiane, p95 et maximum des `size` dernières valeurs. @param {number} [size] */
 export function createStats(size = 240) {
@@ -107,18 +111,37 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, onFrame } =
     beginFrame() {
       const slot = supported && !destroyed ? takeSlot() : undefined;
       if (supported && !destroyed && !slot) metrics.skippedFrames++;
-      /** @type {{ label: string, kind: PassKind }[]} */
+      /** @type {{ label: string, kind: PassKind, phase?: string }[]} */
       const passes = [];
-      let resolved = false, closed = !slot;
+      /** @type {string | undefined} */ let phase;
+      let resolved = false, closed = !slot, ignored = 0;
       const release = () => { closed = true; if (slot && !destroyed) free.push(slot); };
+      /** @param {string} label @param {PassKind} [kind] */
+      const pass = (label, kind = 'render') => {
+        if (!slot || closed || resolved) return undefined;
+        if (passes.length >= maxPasses) { metrics.ignoredPasses++; ignored++; return undefined; }
+        const index = passes.push({ label, kind, ...(phase === undefined ? {} : { phase }) }) * 2 - 2;
+        return { querySet: slot.querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 };
+      };
       return {
         measuring: Boolean(slot),
-        /** Une seule passe par appel. @param {string} label @param {PassKind} [kind] */
-        pass(label, kind = 'render') {
-          if (!slot || closed || resolved) return undefined;
-          if (passes.length >= maxPasses) { metrics.ignoredPasses++; return undefined; }
-          const index = passes.push({ label, kind }) * 2 - 2;
-          return { querySet: slot.querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 };
+        /** Une seule passe par appel. */
+        pass,
+        /** Range les passes suivantes sous ce nom, à lire avec `busyTime`. @param {string} name */
+        phase(name) { phase = name; },
+        /**
+         * Chronomètre chaque passe ouverte ensuite sur cet encodeur, sous l'étiquette de son descripteur : rien à
+         * changer dans le code qui encode. Remplace un `timestampWrites` déjà présent. Sans mesure, l'encodeur reste intact.
+         * @param {GPUCommandEncoder} encoder
+         */
+        track(encoder) {
+          if (!slot || closed) return encoder;
+          const { beginRenderPass, beginComputePass } = encoder;
+          encoder.beginRenderPass = (descriptor) =>
+            beginRenderPass.call(encoder, { ...descriptor, timestampWrites: pass(descriptor.label || 'rendu') });
+          encoder.beginComputePass = (descriptor) =>
+            beginComputePass.call(encoder, { ...descriptor, timestampWrites: pass(descriptor?.label || 'calcul', 'compute') });
+          return encoder;
         },
         /** Après la dernière passe, avant `encoder.finish()`. @param {GPUCommandEncoder} encoder */
         resolve(encoder) {
@@ -141,6 +164,7 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, onFrame } =
             const origin = written.reduce((low, stamp) => (stamp < low ? stamp : low), written[0] ?? 0n) - 1_000_000n;
             const toMs = (/** @type {bigint} */ stamp) => (stamp > 0n ? Number(stamp - origin) / 1e6 : 0);
             time = summarizeFrame(passes.map((pass, i) => ({ ...pass, start: toMs(stamps[i * 2]), end: toMs(stamps[i * 2 + 1]) })));
+            if (time) time.dropped += ignored;
             slot.read.unmap();
           } catch {
             metrics.failedReads++; // Device perdu ou minuteur détruit pendant la lecture.

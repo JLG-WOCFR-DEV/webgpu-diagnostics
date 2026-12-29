@@ -1,6 +1,6 @@
 export { WebGpuUnavailableError, describeProbe, isSoftwareAdapter, negotiateDevice, openDevice, probeWebGpu, readAdapterInfo, readLimits } from './capability.js';
 export { DeviceSession, createDeviceSession } from './session.js';
-export { createPassTimer, createStats, intervalUnion, summarizeFrame } from './timing.js';
+export { busyTime, createPassTimer, createStats, intervalUnion, summarizeFrame } from './timing.js';
 export type AdapterInfo = import('./capability.js').AdapterInfo;
 export type DeviceNeeds = import('./capability.js').DeviceNeeds;
 export type WebGpuProbe = import('./capability.js').WebGpuProbe;

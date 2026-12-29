@@ -1,6 +1,6 @@
 {
   "name": "webgpu-diagnostics",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Sonde, reprise après perte du GPU et temps GPU par passe, communs aux projets WebGPU.",
   "type": "module",

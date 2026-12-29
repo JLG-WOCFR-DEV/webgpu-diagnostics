@@ -14,7 +14,7 @@ mesurer son temps par passe. JavaScript avec types, aucune dépendance, aucune r
 
 ```sh
 npm pack --pack-destination <projet>/vendor     # depuis ce dossier
-npm install file:vendor/webgpu-diagnostics-0.1.0.tgz
+npm install file:vendor/webgpu-diagnostics-0.2.0.tgz
 ```
 
 ## Sonder et ouvrir un device
@@ -84,6 +84,23 @@ frame.resolve(encoder);
 device.queue.submit([encoder.finish()]);
 frame.read();
 ```
+
+Beaucoup de passes, réparties dans plusieurs fichiers : suivre l'encodeur entier, sans toucher au code qui encode.
+
+```js
+const frame = timer.beginFrame();
+frame.track(encoder);      // chaque passe prend l'étiquette de son descripteur
+frame.phase('simulation');
+encodeTicks(encoder);
+frame.phase('image');
+encodeImage(encoder);
+frame.resolve(encoder);
+device.queue.submit([encoder.finish()]);
+const time = await frame.read();
+if (time) busyTime(time.passes.filter((pass) => pass.phase === 'simulation'));
+```
+
+`dropped` au-dessus de zéro : des passes manquent (voir `maxPasses`), le total est un minimum.
 
 ```js
 import { createThreePassTimer } from 'webgpu-diagnostics/three';

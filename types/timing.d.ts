@@ -7,6 +7,7 @@ export type PassKind = 'render' | 'compute';
 export type PassTime = {
     label: string;
     kind: PassKind;
+    phase?: string;
     startMs: number;
     ms: number;
 };
@@ -21,7 +22,8 @@ export type FrameTime = {
     sumMs: number;
     passes: PassTime[];
     /**
-     * Passes écartées : horodatages absents, inversés ou périmés.
+     * Passes non comptées : horodatages absents, inversés ou périmés, ou au-delà de `maxPasses`.
+     * Au-dessus de zéro, `busyMs` est un minimum.
      */
     dropped: number;
 };
@@ -30,15 +32,18 @@ export declare function intervalUnion(intervals: readonly (readonly [number, num
 /**
  * Résume des passes horodatées en ms. `null` si aucune n'est exploitable.
  * Une durée nulle est gardée : Chrome arrondit les horodatages à 0,1 ms, une passe courte y tombe à 0.
- * @param {readonly { label: string, kind: PassKind, start: number, end: number }[]} passes
+ * @param {readonly { label: string, kind: PassKind, phase?: string, start: number, end: number }[]} passes
  * @returns {FrameTime | null}
  */
 export declare function summarizeFrame(passes: readonly {
     label: string;
     kind: PassKind;
+    phase?: string;
     start: number;
     end: number;
 }[]): FrameTime | null;
+/** Temps occupé par une partie des passes : une phase, un genre, une étiquette. @param {readonly PassTime[]} passes */
+export declare const busyTime: (passes: readonly PassTime[]) => number;
 /** Médiane, p95 et maximum des `size` dernières valeurs. @param {number} [size] */
 export declare function createStats(size?: number): {
     /** @param {number} value */
@@ -80,12 +85,20 @@ export declare function createPassTimer(device: GPUDevice, { maxPasses, slots, o
     /** Toujours utilisable : sans mesure possible, `pass()` rend `undefined`, valeur acceptée par `timestampWrites`. */
     beginFrame(): {
         measuring: boolean;
-        /** Une seule passe par appel. @param {string} label @param {PassKind} [kind] */
-        pass(label: string, kind?: PassKind): {
+        /** Une seule passe par appel. */
+        pass: (label: string, kind?: PassKind) => {
             querySet: GPUQuerySet;
             beginningOfPassWriteIndex: number;
             endOfPassWriteIndex: number;
         } | undefined;
+        /** Range les passes suivantes sous ce nom, à lire avec `busyTime`. @param {string} name */
+        phase(name: string): void;
+        /**
+         * Chronomètre chaque passe ouverte ensuite sur cet encodeur, sous l'étiquette de son descripteur : rien à
+         * changer dans le code qui encode. Remplace un `timestampWrites` déjà présent. Sans mesure, l'encodeur reste intact.
+         * @param {GPUCommandEncoder} encoder
+         */
+        track(encoder: GPUCommandEncoder): GPUCommandEncoder;
         /** Après la dernière passe, avant `encoder.finish()`. @param {GPUCommandEncoder} encoder */
         resolve(encoder: GPUCommandEncoder): void;
         /** Après `queue.submit`. Ne rejette jamais : `null` si la mesure est impossible. @returns {Promise<FrameTime | null>} */

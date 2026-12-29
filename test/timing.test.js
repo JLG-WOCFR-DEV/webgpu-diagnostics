@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPassTimer, createStats, intervalUnion, summarizeFrame } from '../src/index.js';
+import { busyTime, createPassTimer, createStats, intervalUnion, summarizeFrame } from '../src/index.js';
 import { createThreePassTimer, passKey } from '../src/three.js';
 
 const pass = (label, start, end, kind = 'render') => ({ label, kind, start, end });
@@ -69,6 +69,31 @@ test('lectures en vol : image sautée, puis emplacement repris même après un �
   assert.equal(next.measuring, true);
   next.cancel();
   assert.equal(timer.beginFrame().measuring, true);
+});
+
+test('encodeur suivi : chaque passe est chronométrée sous son étiquette et sa phase', async () => {
+  const device = timerDevice([1n, 5n, 3n, 7n, 6n, 9n].map((ms) => ms * 1_000_000n)), timer = createPassTimer(device, { maxPasses: 3 });
+  const opened = [], native = { ...encoder, beginRenderPass(d) { opened.push([this === native, d]); }, beginComputePass(d) { opened.push([this === native, d]); } };
+  const frame = timer.beginFrame();
+  assert.equal(frame.track(native), native);
+  const shared = { label: 'grille', timestampWrites: 'ancien' };
+  frame.phase('pas');
+  native.beginComputePass(shared);
+  native.beginComputePass();
+  frame.phase('image');
+  native.beginRenderPass({ label: 'scène' });
+  native.beginRenderPass({ label: 'de trop' });
+  assert.deepEqual(opened.map(([self, d]) => [self, d.timestampWrites?.beginningOfPassWriteIndex]), [[true, 0], [true, 2], [true, 4], [true, undefined]]);
+  assert.equal(shared.timestampWrites, 'ancien');
+  frame.resolve(native);
+  const reading = frame.read();
+  device.pending.shift()();
+  const time = await reading;
+  assert.deepEqual(time.passes.map(({ label, kind, phase }) => [label, kind, phase]), [['grille', 'compute', 'pas'], ['calcul', 'compute', 'pas'], ['scène', 'render', 'image']]);
+  assert.deepEqual([time.dropped, time.busyMs, busyTime(time.passes.filter((p) => p.phase === 'pas')), busyTime([])], [1, 8, 6, 0]);
+  const idle = createPassTimer({ features: new Set() }).beginFrame(), untouched = {};
+  idle.phase('pas');
+  assert.deepEqual(Object.keys(idle.track(untouched)), []);
 });
 
 function threeRenderer(results) {
