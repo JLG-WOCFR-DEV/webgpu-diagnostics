@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "allowJs": true, "checkJs": true, "strict": true, "target": "ES2024", "module": "NodeNext",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"], "types": [], "rootDir": "src",
+    "declaration": true, "emitDeclarationOnly": true, "outDir": "types", "stripInternal": true
+  },
+  "include": ["src"]
+}

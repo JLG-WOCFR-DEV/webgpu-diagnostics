@@ -1,0 +1,34 @@
+{
+  "name": "webgpu-diagnostics",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sonde, reprise après perte du GPU et temps GPU par passe, communs aux projets WebGPU.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./three": {
+      "types": "./types/three.d.ts",
+      "default": "./src/three.js"
+    }
+  },
+  "files": [
+    "src",
+    "types"
+  ],
+  "scripts": {
+    "types": "tsc",
+    "test": "node --test 'test/*.test.js'",
+    "test:gpu": "node test/gpu.mjs",
+    "check": "npm run types && npm test && npm run test:gpu",
+    "prepack": "npm run types"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0",
+    "three": "0.188.0",
+    "typescript": "7.0.2"
+  }
+}

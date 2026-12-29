@@ -1,0 +1,162 @@
+/**
+ * Temps GPU d'une image. Sur un GPU à tuiles (Apple, Adreno, Mali) les passes se recouvrent :
+ * additionner leurs durées surestime le total (×2 à ×3 mesuré dans Ocean, ×5,9 dans Type-GPU).
+ * Le total est donc l'union des intervalles.
+ */
+
+/** @typedef {'render' | 'compute'} PassKind */
+/** Durée et départ en ms ; départ relatif à la première passe. @typedef {{ label: string, kind: PassKind, startMs: number, ms: number }} PassTime */
+
+/**
+ * @typedef {object} FrameTime
+ * @property {number} busyMs Temps où le GPU travaille. À comparer au budget de l'image.
+ * @property {number} sumMs Somme des passes. Pour répartir un coût, jamais comme total.
+ * @property {PassTime[]} passes
+ * @property {number} dropped Passes écartées : horodatages absents, inversés ou périmés.
+ */
+
+/** Au-delà, l'horodatage vient d'une image précédente. */
+const MAX_PASS_MS = 10_000;
+
+/** Longueur de l'union d'intervalles [début, fin], dans l'unité reçue. @param {readonly (readonly [number, number])[]} intervals */
+export function intervalUnion(intervals) {
+  let covered = 0, until = -Infinity;
+  for (const [start, end] of [...intervals].sort((a, b) => a[0] - b[0])) {
+    if (end <= until) continue;
+    covered += end - Math.max(start, until);
+    until = end;
+  }
+  return covered;
+}
+
+/**
+ * Résume des passes horodatées en ms. `null` si aucune n'est exploitable.
+ * Une durée nulle est gardée : Chrome arrondit les horodatages à 0,1 ms, une passe courte y tombe à 0.
+ * @param {readonly { label: string, kind: PassKind, start: number, end: number }[]} passes
+ * @returns {FrameTime | null}
+ */
+export function summarizeFrame(passes) {
+  const valid = passes.filter(({ start, end }) => start > 0 && end >= start && end - start <= MAX_PASS_MS);
+  if (!valid.length) return null;
+  const origin = Math.min(...valid.map(({ start }) => start));
+  return {
+    busyMs: intervalUnion(valid.map(({ start, end }) => [start - origin, end - origin])),
+    sumMs: valid.reduce((sum, { start, end }) => sum + end - start, 0),
+    passes: valid.map(({ label, kind, start, end }) => ({ label, kind, startMs: start - origin, ms: end - start })),
+    dropped: passes.length - valid.length,
+  };
+}
+
+/** Médiane, p95 et maximum des `size` dernières valeurs. @param {number} [size] */
+export function createStats(size = 240) {
+  /** @type {number[]} */
+  const values = [];
+  let next = 0;
+  return {
+    /** @param {number} value */
+    add(value) { if (Number.isFinite(value)) { values[next] = value; next = (next + 1) % size; } },
+    clear() { values.length = 0; next = 0; },
+    read() {
+      const sorted = [...values].sort((a, b) => a - b), count = sorted.length;
+      /** @param {number} q */
+      const at = (q) => (count ? sorted[Math.min(count - 1, Math.floor(q * count))] : null);
+      return { count, median: at(0.5), p95: at(0.95), max: count ? sorted[count - 1] : null };
+    },
+  };
+}
+
+/**
+ * Minuteur pour du WebGPU direct. Rien n'attend le GPU : la mesure arrive une à trois images plus
+ * tard, et une image est sautée si toutes les lectures sont en vol. Recréer après une perte.
+ *
+ * ```js
+ * const frame = timer.beginFrame();
+ * encoder.beginRenderPass({ colorAttachments, timestampWrites: frame.pass('mer') });
+ * frame.resolve(encoder);
+ * device.queue.submit([encoder.finish()]);
+ * frame.read(); // ou : const time = await frame.read()
+ * ```
+ * @param {GPUDevice} device Doit avoir `timestamp-query`, sinon `supported` est faux et tout devient sans effet.
+ * @param {{ maxPasses?: number, slots?: number, onFrame?: (time: FrameTime) => void }} [options]
+ */
+export function createPassTimer(device, { maxPasses = 64, slots = 3, onFrame } = {}) {
+  const supported = device.features.has('timestamp-query');
+  const bytes = maxPasses * 16;
+  const metrics = { measured: 0, skippedFrames: 0, ignoredPasses: 0, failedReads: 0 };
+  let destroyed = false;
+  /** @typedef {{ querySet: GPUQuerySet, resolve: GPUBuffer, read: GPUBuffer }} Slot */
+  /** @type {Slot[]} */ const free = [];
+  /** @type {Slot[]} */ const all = [];
+
+  function takeSlot() {
+    if (free.length) return free.pop();
+    if (all.length >= slots) return undefined;
+    const slot = {
+      querySet: device.createQuerySet({ label: 'diag-pass-timer', type: 'timestamp', count: maxPasses * 2 }),
+      resolve: device.createBuffer({ label: 'diag-pass-timer-resolve', size: bytes, usage: 0x0200 | 0x0004 }), // QUERY_RESOLVE | COPY_SRC
+      read: device.createBuffer({ label: 'diag-pass-timer-read', size: bytes, usage: 0x0008 | 0x0001 }), // COPY_DST | MAP_READ
+    };
+    all.push(slot);
+    return slot;
+  }
+
+  return {
+    supported,
+    metrics,
+    /** Toujours utilisable : sans mesure possible, `pass()` rend `undefined`, valeur acceptée par `timestampWrites`. */
+    beginFrame() {
+      const slot = supported && !destroyed ? takeSlot() : undefined;
+      if (supported && !destroyed && !slot) metrics.skippedFrames++;
+      /** @type {{ label: string, kind: PassKind }[]} */
+      const passes = [];
+      let resolved = false, closed = !slot;
+      const release = () => { closed = true; if (slot && !destroyed) free.push(slot); };
+      return {
+        measuring: Boolean(slot),
+        /** Une seule passe par appel. @param {string} label @param {PassKind} [kind] */
+        pass(label, kind = 'render') {
+          if (!slot || closed || resolved) return undefined;
+          if (passes.length >= maxPasses) { metrics.ignoredPasses++; return undefined; }
+          const index = passes.push({ label, kind }) * 2 - 2;
+          return { querySet: slot.querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 };
+        },
+        /** Après la dernière passe, avant `encoder.finish()`. @param {GPUCommandEncoder} encoder */
+        resolve(encoder) {
+          if (!slot || closed || resolved || !passes.length) return;
+          resolved = true;
+          encoder.resolveQuerySet(slot.querySet, 0, passes.length * 2, slot.resolve, 0);
+          encoder.copyBufferToBuffer(slot.resolve, 0, slot.read, 0, passes.length * 16);
+        },
+        /** Après `queue.submit`. Ne rejette jamais : `null` si la mesure est impossible. @returns {Promise<FrameTime | null>} */
+        async read() {
+          if (!slot || closed) return null;
+          closed = true;
+          if (!resolved) { release(); return null; }
+          let time = null;
+          try {
+            await slot.read.mapAsync(1 /* READ */, 0, passes.length * 16);
+            const stamps = new BigUint64Array(slot.read.getMappedRange(0, passes.length * 16));
+            // Origine commune soustraite avant la conversion : un horodatage brut dépasse la précision d'un nombre.
+            const written = stamps.filter((stamp) => stamp > 0n);
+            const origin = written.reduce((low, stamp) => (stamp < low ? stamp : low), written[0] ?? 0n) - 1_000_000n;
+            const toMs = (/** @type {bigint} */ stamp) => (stamp > 0n ? Number(stamp - origin) / 1e6 : 0);
+            time = summarizeFrame(passes.map((pass, i) => ({ ...pass, start: toMs(stamps[i * 2]), end: toMs(stamps[i * 2 + 1]) })));
+            slot.read.unmap();
+          } catch {
+            metrics.failedReads++; // Device perdu ou minuteur détruit pendant la lecture.
+          }
+          release();
+          if (time && !destroyed) { metrics.measured++; onFrame?.(time); }
+          return time;
+        },
+        /** Image abandonnée avant `submit`. */
+        cancel() { if (!closed) release(); },
+      };
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      for (const slot of all) { slot.querySet.destroy(); slot.resolve.destroy(); slot.read.destroy(); }
+    },
+  };
+}
