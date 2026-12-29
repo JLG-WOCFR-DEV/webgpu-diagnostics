@@ -14,7 +14,7 @@ mesurer son temps par passe. JavaScript avec types, aucune dépendance, aucune r
 
 ```sh
 npm pack --pack-destination <projet>/vendor     # depuis ce dossier
-npm install file:vendor/webgpu-diagnostics-0.2.1.tgz
+npm install file:vendor/webgpu-diagnostics-0.3.0.tgz
 ```
 
 ## Sonder et ouvrir un device
@@ -102,6 +102,11 @@ if (time) busyTime(time.passes.filter((pass) => pass.phase === 'simulation'));
 
 `dropped` au-dessus de zéro : des passes manquent (voir `maxPasses`), le total est un minimum.
 
+- `frame.track(encoder, { skip, unnamed })` : `skip(descriptor, kind)` laisse une passe intacte, par
+  exemple si elle a déjà ses `timestampWrites` ; `unnamed(kind, index)` nomme les passes sans étiquette.
+- `frame.count` et `frame.ignored` : passes chronométrées, et refusées au-delà de `maxPasses`.
+- Après `read()`, `frame.lost` nomme les passes illisibles et `frame.error` dit pourquoi la lecture a échoué.
+
 ```js
 import { createThreePassTimer } from 'webgpu-diagnostics/three';
 
@@ -110,6 +115,10 @@ await renderer.init();
 const timer = createThreePassTimer(renderer, { onFrame });
 timer.sample();   // une fois par image, après renderer.render()
 ```
+
+`timer.sample(contexte)` attache une valeur à l'image qui s'ouvre : elle revient dans
+`onFrame(time, contexte)`, ou dans `onLost(raison, contexte)` si l'image est vide (`empty`) ou illisible
+(`unreadable`). `labelOf(uid, noeud, kind)` choisit le nom des passes.
 
 - **`busyMs`** : temps où le GPU travaille. C'est le chiffre à comparer aux 16,7 ms.
 - **`sumMs`** : somme des passes. Sur Apple, Adreno ou Mali les passes se recouvrent et cette somme

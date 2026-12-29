@@ -22,9 +22,12 @@ const WORK = ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect', 'exe
 /** Appelle `onWork` au premier dessin ou calcul, puis rend ses méthodes à la passe. @param {any} pass @param {() => void} onWork */
 function watchWork(pass, onWork) {
   const methods = WORK.filter((name) => typeof pass?.[name] === 'function');
+  // Une méthode propre à l'objet vient d'un autre outil : elle est remise, pas effacée.
+  const own = Object.fromEntries(methods.filter((name) => Object.hasOwn(pass, name)).map((name) => [name, pass[name]]));
   for (const name of methods) {
     pass[name] = (/** @type {unknown[]} */ ...args) => {
       for (const other of methods) delete pass[other];
+      Object.assign(pass, own);
       onWork();
       return pass[name](...args);
     };
@@ -34,6 +37,8 @@ function watchWork(pass, onWork) {
 
 /** Au-delà, l'horodatage vient d'une image précédente. */
 const MAX_PASS_MS = 10_000;
+/** @param {{ start: number, end: number }} pass */
+const usable = ({ start, end }) => start > 0 && end >= start && end - start <= MAX_PASS_MS;
 
 /** Longueur de l'union d'intervalles [début, fin], dans l'unité reçue. @param {readonly (readonly [number, number])[]} intervals */
 export function intervalUnion(intervals) {
@@ -53,7 +58,7 @@ export function intervalUnion(intervals) {
  * @returns {FrameTime | null}
  */
 export function summarizeFrame(passes) {
-  const valid = passes.filter(({ start, end }) => start > 0 && end >= start && end - start <= MAX_PASS_MS);
+  const valid = passes.filter(usable);
   if (!valid.length) return null;
   const origin = Math.min(...valid.map(({ start }) => start));
   return {
@@ -132,7 +137,7 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, label: name
       /** Passes suivies qui n'ont encore ni dessin ni calcul. @type {Set<object>} */
       const idle = new Set();
       /** @type {string | undefined} */ let phase;
-      let resolved = false, closed = !slot, ignored = 0;
+      let resolved = false, closed = !slot, ignored = 0, /** @type {string[]} */ lost = [], /** @type {unknown} */ error;
       const release = () => { closed = true; if (slot && !destroyed) free.push(slot); };
       /** @param {string} label @param {PassKind} [kind] */
       const pass = (label, kind = 'render') => {
@@ -143,6 +148,14 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, label: name
       };
       return {
         measuring: Boolean(slot),
+        /** Passes chronométrées jusqu'ici. */
+        get count() { return passes.length; },
+        /** Passes refusées au-delà de `maxPasses`. */
+        get ignored() { return ignored; },
+        /** Après `read()` : étiquettes des passes à l'horodatage inutilisable. */
+        get lost() { return lost; },
+        /** Cause de l'échec quand `read()` a rendu `null` faute de lecture. */
+        get error() { return error; },
         /** Une seule passe par appel. */
         pass,
         /** Range les passes suivantes sous ce nom, à lire avec `busyTime`. @param {string} name */
@@ -152,21 +165,24 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, label: name
          * changer dans le code qui encode. Une passe sans dessin ni calcul n'est pas une mesure perdue : Metal ne
          * l'horodate pas, elle est laissée de côté. Remplace un `timestampWrites` déjà présent. Sans mesure, l'encodeur reste intact.
          * @param {GPUCommandEncoder} encoder
+         * @param {object} [options]
+         * @param {(descriptor: any, kind: PassKind) => boolean} [options.skip] Vrai pour une passe à ouvrir telle quelle.
+         * @param {(kind: PassKind, index: number) => string} [options.unnamed] Étiquette d'une passe sans nom.
          */
-        track(encoder) {
+        track(encoder, { skip, unnamed = (kind) => (kind === 'render' ? 'rendu' : 'calcul') } = {}) {
           if (!slot || closed) return encoder;
           const { beginRenderPass, beginComputePass } = encoder;
-          /** @param {any} open @param {any} descriptor @param {PassKind} kind @param {string} fallback */
-          const timed = (open, descriptor, kind, fallback) => {
-            const timestampWrites = pass(descriptor?.label || fallback, kind);
-            const opened = open.call(encoder, { ...descriptor, timestampWrites });
-            if (!timestampWrites) return opened;
+          /** @param {any} open @param {any} descriptor @param {PassKind} kind */
+          const timed = (open, descriptor, kind) => {
+            if (skip?.(descriptor ?? {}, kind)) return open.call(encoder, descriptor);
+            const timestampWrites = pass(descriptor?.label || unnamed(kind, passes.length), kind);
+            if (!timestampWrites) return open.call(encoder, descriptor);
             const entry = passes[passes.length - 1];
-            idle.add(entry);
-            return watchWork(opened, () => idle.delete(entry));
+            idle.add(entry); // Avant l'ouverture : si elle échoue, la passe reste vide.
+            return watchWork(open.call(encoder, { ...descriptor, timestampWrites }), () => idle.delete(entry));
           };
-          encoder.beginRenderPass = (descriptor) => timed(beginRenderPass, descriptor, 'render', 'rendu');
-          encoder.beginComputePass = (descriptor) => timed(beginComputePass, descriptor, 'compute', 'calcul');
+          encoder.beginRenderPass = (descriptor) => timed(beginRenderPass, descriptor, 'render');
+          encoder.beginComputePass = (descriptor) => timed(beginComputePass, descriptor, 'compute');
           return encoder;
         },
         /** Après la dernière passe, avant `encoder.finish()`. @param {GPUCommandEncoder} encoder */
@@ -189,12 +205,15 @@ export function createPassTimer(device, { maxPasses = 64, slots = 3, label: name
             const written = stamps.filter((stamp) => stamp > 0n);
             const origin = written.reduce((low, stamp) => (stamp < low ? stamp : low), written[0] ?? 0n) - 1_000_000n;
             const toMs = (/** @type {bigint} */ stamp) => (stamp > 0n ? Number(stamp - origin) / 1e6 : 0);
-            time = summarizeFrame(passes
+            const drawn = passes
               .map((pass, i) => ({ ...pass, start: toMs(stamps[i * 2]), end: toMs(stamps[i * 2 + 1]) }))
-              .filter(({ start, end }, i) => (start > 0 && end > 0) || !idle.has(passes[i])));
+              .filter(({ start, end }, i) => (start > 0 && end > 0) || !idle.has(passes[i]));
+            lost = drawn.filter((pass) => !usable(pass)).map(({ label }) => label);
+            time = summarizeFrame(drawn);
             if (time) time.dropped += ignored;
             slot.read.unmap();
-          } catch {
+          } catch (cause) {
+            error = cause;
             metrics.failedReads++; // Device perdu ou minuteur détruit pendant la lecture.
           }
           release();

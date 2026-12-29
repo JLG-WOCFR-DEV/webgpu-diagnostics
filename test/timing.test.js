@@ -153,3 +153,40 @@ test('Three : lecture perdue, image écartée ; Three trop ancien, sans effet', 
   old.sample(); old.destroy();
   assert.equal(old.supported, false);
 });
+
+test('Three : contexte rendu avec l’image, images vides et illisibles signalées, étiquette au choix', async () => {
+  const renderer = threeRenderer([{ start: 1, end: 2, delta: 1 }, null]), { backend } = renderer, seen = [];
+  const timer = createThreePassTimer(renderer, { labelOf: (uid, _context, kind) => `${kind}/${uid}`,
+    onFrame: (time, context) => seen.push([context, time.passes[0].label]), onLost: (reason, context) => seen.push([context, reason]) });
+  timer.sample('un'); backend.initTimestampQuery({ uid: 'x', isComputeNode: true, name: 'ignoré' });
+  timer.sample('deux');
+  await new Promise((resolve) => setTimeout(resolve));
+  timer.sample('trois'); backend.initTimestampQuery({ uid: 'y' });
+  timer.sample();
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(seen, [['un', 'compute/x'], ['deux', 'empty'], ['trois', 'unreadable']]);
+  assert.equal(timer.metrics.lostFrames, 1);
+});
+
+test('encodeur suivi : passes laissées intactes, refus et perte détaillés', async () => {
+  const device = timerDevice([5n, 9n, 9n, 4n].map((ms) => ms * 1_000_000n)), timer = createPassTimer(device, { maxPasses: 2 });
+  const opened = [], native = { ...encoder, beginRenderPass(d) { opened.push(d); return { draw() {} }; } }, own = { label: 'autre outil', timestampWrites: {} };
+  const frame = timer.beginFrame();
+  frame.track(native, { skip: ({ timestampWrites }) => Boolean(timestampWrites) });
+  native.beginRenderPass(own);
+  for (const label of ['a', 'b', 'c']) native.beginRenderPass({ label }).draw(3);
+  native.beginRenderPass({});
+  assert.equal(opened[0], own);
+  assert.deepEqual([frame.count, frame.ignored], [2, 2]);
+  frame.resolve(native);
+  const reading = frame.read();
+  device.pending.shift()();
+  const time = await reading;
+  assert.deepEqual([frame.lost, time.dropped, time.passes.map(({ label }) => label)], [['b'], 3, ['a']]);
+  const failing = timerDevice([], { fail: true }), broken = createPassTimer(failing).beginFrame();
+  broken.pass('a'); broken.resolve(encoder);
+  const failed = broken.read();
+  failing.pending.shift()(new Error('perdu'));
+  assert.equal(await failed, null);
+  assert.equal(broken.error.message, 'perdu');
+});

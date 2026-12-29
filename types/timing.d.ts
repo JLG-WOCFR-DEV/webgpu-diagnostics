@@ -86,6 +86,14 @@ export declare function createPassTimer(device: GPUDevice, { maxPasses, slots, l
     /** Toujours utilisable : sans mesure possible, `pass()` rend `undefined`, valeur acceptée par `timestampWrites`. */
     beginFrame(): {
         measuring: boolean;
+        /** Passes chronométrées jusqu'ici. */
+        readonly count: number;
+        /** Passes refusées au-delà de `maxPasses`. */
+        readonly ignored: number;
+        /** Après `read()` : étiquettes des passes à l'horodatage inutilisable. */
+        readonly lost: string[];
+        /** Cause de l'échec quand `read()` a rendu `null` faute de lecture. */
+        readonly error: unknown;
         /** Une seule passe par appel. */
         pass: (label: string, kind?: PassKind) => {
             querySet: GPUQuerySet;
@@ -99,8 +107,14 @@ export declare function createPassTimer(device: GPUDevice, { maxPasses, slots, l
          * changer dans le code qui encode. Une passe sans dessin ni calcul n'est pas une mesure perdue : Metal ne
          * l'horodate pas, elle est laissée de côté. Remplace un `timestampWrites` déjà présent. Sans mesure, l'encodeur reste intact.
          * @param {GPUCommandEncoder} encoder
+         * @param {object} [options]
+         * @param {(descriptor: any, kind: PassKind) => boolean} [options.skip] Vrai pour une passe à ouvrir telle quelle.
+         * @param {(kind: PassKind, index: number) => string} [options.unnamed] Étiquette d'une passe sans nom.
          */
-        track(encoder: GPUCommandEncoder): GPUCommandEncoder;
+        track(encoder: GPUCommandEncoder, { skip, unnamed }?: {
+            skip?: (descriptor: any, kind: PassKind) => boolean;
+            unnamed?: (kind: PassKind, index: number) => string;
+        }): GPUCommandEncoder;
         /** Après la dernière passe, avant `encoder.finish()`. @param {GPUCommandEncoder} encoder */
         resolve(encoder: GPUCommandEncoder): void;
         /** Après `queue.submit`. Ne rejette jamais : `null` si la mesure est impossible. @returns {Promise<FrameTime | null>} */

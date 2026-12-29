@@ -97,7 +97,8 @@ try {
     const wave = Fn(() => { values.element(instanceIndex).assign(float(instanceIndex).sin()); })().compute(4096).setName('houle');
     const frames = [], timer = createThreePassTimer(renderer, { onFrame: (time) => frames.push(time) });
     for (let i = 0; i < 20; i++) { renderer.compute(wave); renderer.render(scene, camera); timer.sample(); await new Promise((resolve) => setTimeout(resolve, 16)); }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // GPU partagé avec d'autres applications : la lecture peut tarder.
+    for (let i = 0; i < 100 && timer.metrics.measured < 6; i++) { renderer.compute(wave); renderer.render(scene, camera); timer.sample(); await new Promise((resolve) => setTimeout(resolve, 50)); }
     timer.destroy(); renderer.render(scene, camera);
     return { revision: THREE.REVISION, supported: timer.supported, metrics: timer.metrics, frame: frames.at(-1) };
   });
