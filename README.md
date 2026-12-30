@@ -1,13 +1,16 @@
 # webgpu-diagnostics
 
-Trois briques communes aux projets WebGPU : savoir ce que le GPU offre, survivre à sa perte,
-mesurer son temps par passe. JavaScript avec types, aucune dépendance, aucune requête réseau.
+Cinq briques communes aux projets WebGPU : savoir ce que le GPU offre, classer le matériel,
+survivre à sa perte, mesurer son temps par passe et ajuster la qualité. JavaScript avec types,
+aucune dépendance, aucune requête réseau.
 
 | Fichier | Rôle | Origine |
 |---|---|---|
 | `src/capability.js` | Sonde l'adaptateur, demande un device à la juste taille | Holocloth |
+| `src/tier.js` | Classe le matériel (`low`, `medium`, `high`) et collecte les indices appareil | Commun |
 | `src/session.js` | Remplace un device perdu et reconstruit les ressources | Cosmos, Type-GPU |
 | `src/timing.js` | Temps GPU par passe en WebGPU direct | Ocean, Type-GPU |
+| `src/governor.js` | Gouverneur de qualité adaptatif GPU/rAF, réversible et sans allocation | Commun |
 | `src/three.js` | La même mesure pour Three.js r188 et plus | Ocean |
 
 ## Installer
@@ -126,6 +129,31 @@ timer.sample();   // une fois par image, après renderer.render()
 - Sans `timestamp-query`, `supported` est faux et tous les appels restent sans effet.
 - Chrome arrondit les horodatages à 0,1 ms, sauf avec le drapeau `chrome://flags/#enable-webgpu-developer-features`.
 - Un seul outil à la fois peut se brancher sur le renderer Three : couper le minuteur d'Ocean avant.
+
+## Classer le matériel et gouverner la qualité
+
+```js
+import { classifyGpuTier, collectDeviceHints, createQualityGovernor } from 'webgpu-diagnostics';
+
+const tier = classifyGpuTier(probe.adapter, collectDeviceHints());
+// { tier: 'low' | 'medium' | 'high', reason, dprCap, targetFps, software, integrated, mobile }
+
+const governor = createQualityGovernor({
+  tier,
+  minScale: 0.5, // autorisé sous 1.0 même quand devicePixelRatio === 1
+  onChange: () => resize(governor.pixelRatio(window.devicePixelRatio)),
+});
+
+// Dans la boucle rAF (zéro allocation) :
+governor.recordFrame(dtMs, now);
+// Et quand timestamp-query fournit busyMs (prioritaire sur rAF) :
+governor.recordGpu(time.busyMs, now);
+// Sur changement de visibilité :
+document.addEventListener('visibilitychange', () => governor.setHidden(document.hidden));
+```
+
+- `classifyGpuTier(adapterInfo, hints?)` reste pure : passer `collectDeviceHints()` pour inclure mémoire, CPU, tactile (`coarsePointer`) et `saveData`.
+- `createQualityGovernor` bascule automatiquement sur rAF quand `timestamp-query` manque, protège les réveils de veille (`setHidden`, `notifyWake`, trous et pics), évite les oscillations (hystérésis, cooldown et backoff) et gère les modes `auto`, `eco`, `standard` et `fixed`.
 
 ## Vérifier
 

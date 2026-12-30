@@ -10,6 +10,14 @@
       "types": "./types/index.d.ts",
       "default": "./src/index.js"
     },
+    "./tier": {
+      "types": "./types/tier.d.ts",
+      "default": "./src/tier.js"
+    },
+    "./governor": {
+      "types": "./types/governor.d.ts",
+      "default": "./src/governor.js"
+    },
     "./three": {
       "types": "./types/three.d.ts",
       "default": "./src/three.js"
